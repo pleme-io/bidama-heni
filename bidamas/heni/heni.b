@@ -28,7 +28,8 @@ first as the control: if the tests fail with no mutation, no "caught" means
 anything, and the run stops.
 
 Exits non-zero (an uncaught error) when the control fails, or any mutation
-survives, is refused, or is blind (its tests could not be started).
+survives, is refused, or is blind (its tests could not be started, or were
+killed from outside before they could say).
 
 A run's caught ratio (`score`, caught over total) is a ratchet across
 every package: `gen/heni-gate.b` holds each package at the ratio recorded in
@@ -70,16 +71,28 @@ def hn_apply(text, find, replace)
 end
 
 @doc """
+killed?: whether a run's status says a signal ended it: blue says -1, a shell in between says 137 or 143. A run stopped at its bound says 124 and is not one.
+
+    killed?(-1) #=> true
+    killed?(124) #=> false
+"""
+def killed?(status)
+  status < 0 or member?(status, [137, 143])
+end
+
+@doc """
 verdict: The verdict for one mutation from its test run's status. nil means the
 tests could not be started at all: `blind`, never `caught`, because a run
-that did not happen caught nothing.
+that did not happen caught nothing. A run something killed from outside, as a
+machine short of memory does, is `blind` too: it stopped before it could say.
 
     verdict({text: "t"}, 1) #=> :caught
+    verdict({text: "t"}, -1) #=> :blind
 """
 def verdict(applied, status)
   if applied[:error] != nil
     :refused
-  elsif status.nil?
+  elsif status.nil? or killed?(status)
     :blind
   elsif status == 0
     :survived
@@ -560,6 +573,10 @@ test "the verdicts: refused, survived, caught"
   assert verdict({text: "t"}, 1) == :caught
   # The tests could not be started: blind, not caught.
   assert verdict({text: "t"}, nil) == :blind
+  assert verdict({text: "t"}, 124) == :caught
+  assert verdict({text: "t"}, -1) == :blind
+  assert verdict({text: "t"}, 137) == :blind
+  assert verdict({text: "t"}, 143) == :blind
   # Any blind mutation fails the run, as a survivor does.
   assert ok?({control: 0, survived: 0, refused: 0, blind: 1}) == false
   assert ok?({control: 0, survived: 0, refused: 0, blind: 0}) == true
@@ -674,6 +691,30 @@ def end_to_end()
   )
   assert map((x) -> x[:verdict], hung[:results]) == [:caught]
   assert now_ms - start < 60000
+  killed = run(
+    {
+      package: pkg,
+      mutations: [
+        {
+          name: "the run is killed from outside",
+          file: "hnprobe.b",
+          find: unlines(["def hp_double(x)", "  x * 2"]),
+          replace: unlines(
+            [
+              "# waive B0083: the probe ends its own run",
+              "def hp_double(x)",
+              "  exec_capture(\"sh\", \"-c\", \"kill -TERM $PPID; sleep 5\")",
+              "  x * 2"
+            ]
+          )
+        }
+      ],
+      blue: self_exe,
+      test: nil,
+      tmp:
+    }
+  )
+  assert map((x) -> x[:verdict], killed[:results]) == [:blind]
   # Control: a package whose own tests fail stops the run before any mutation.
   write_program(
     path_join(pkg, "hnprobe.b"),
