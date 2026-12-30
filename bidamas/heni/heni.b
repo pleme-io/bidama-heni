@@ -108,6 +108,8 @@ end
 
 @doc """
 mutations: Mutations from parsed JSON: [{name, file, find, replace}].
+
+    mutations(nil) #=> []
 """
 def mutations(parsed)
   if parsed.nil?
@@ -786,6 +788,92 @@ def end_to_end()
   assert is_empty(bad[:results]) == true
   rm_rf(tmp)
   true
+end
+
+test "a command that names its test file runs it, and a run where every mutation is caught answers its result"
+  needs_blue(self_exe)
+  every_one_caught
+end
+
+def every_one_caught()
+  pkg = path_join(temp_dir("heni-all"), "hnall")
+  mkdir_p(pkg)
+  write_file(
+    path_join(pkg, "Bluefile"),
+    unlines(["package(\"hnall\", \"0.1.0\")"])
+  )
+  write_program(
+    path_join(pkg, "other.b"),
+    unlines(
+      [
+        "@moduledoc \"\"\"",
+        "hnall: a package whose one mutation is caught.",
+        "",
+        "    ha_double(3) #=> 6",
+        "\"\"\"",
+        "",
+        "def ha_double(x)",
+        "  x * 2",
+        "end",
+        "",
+        "test \"double\"",
+        "  assert ha_double(3) == 6",
+        "end"
+      ]
+    )
+  )
+  spec = path_join(pkg, "m.json")
+  write_file(
+    spec,
+    json_stringify(
+      [{name: "triple", file: "other.b", find: "x * 2", replace: "x * 3"}]
+    )
+  )
+  r = mutate(
+    {
+      package: "#{pkg}/",
+      mutations_file: spec,
+      blue: nil,
+      test: "other.b",
+      seconds: 60,
+      finds: false
+    }
+  )
+  assert r[:caught] == 1
+  assert map((x) -> x[:verdict], r[:results]) == [:caught]
+  rm_rf(pkg)
+  true
+end
+
+test "a copy keeps every file where it was, with or without a closing slash"
+  src = path_join(temp_dir("heni-copy"), "src")
+  mkdir_p(path_join(src, "deep"))
+  write_file(path_join(src, "deep/a.txt"), "a")
+  plain = copy(src, temp_dir("heni-plain"))
+  slashed = copy("#{src}/", temp_dir("heni-slashed"))
+  assert read_file(path_join(plain, "deep/a.txt")) == "a"
+  assert read_file(path_join(slashed, "deep/a.txt")) == "a"
+end
+
+test "a mutation file that holds nothing asks for nothing"
+  assert mutations(nil) == []
+end
+
+test "only a blue file is laid out, and a blue that cannot be started changes nothing"
+  dir = temp_dir("heni-laid")
+  text = path_join(dir, "a.txt")
+  write_file(text, "x")
+  assert laid_out("echo", text).nil?
+  file = path_join(dir, "a.b")
+  write_program(file, unlines(["def a()", "  1", "end"]))
+  before = read_file(file)
+  assert contains?(laid_out("echo", file).stdout, file)
+  laid_out("/nobody/blue", file)
+  assert read_file(file) == before
+end
+
+test "a test run that cannot be started has no status, so it is never a caught one"
+  assert hn_test("blue\u{0}", "/nowhere", "a", "a.b", 1).nil?
 end
 
 test "a caught ratio counts every mutation and falls only when it drops"
