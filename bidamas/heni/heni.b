@@ -28,8 +28,10 @@ first as the control: if the tests fail with no mutation, no "caught" means
 anything, and the run stops.
 
 Exits non-zero (an uncaught error) when the control fails, or any mutation
-survives, is refused, or is blind (its tests could not be started, or were
-killed from outside before they could say).
+survives, is refused, or is blind (its tests could not be started, were
+killed from outside before they could say, or never ran because the mutated
+file does not load). A mutated file is laid out by `blue fmt` first, since blue
+refuses one that is not.
 
 A run's caught ratio (`score`, caught over total) is a ratchet across
 every package: `gen/heni-gate.b` holds each package at the ratio recorded in
@@ -48,7 +50,7 @@ use("moji", %i[occurrences replace_first strip_prefix])
 use("retsu", %i[count_where enumerate is_empty last])
 use("settei")
 
-use("shisutemu", %i[read_or status_of])
+use("shisutemu", %i[read_or status_of stderr_of stdout_of])
 use("tesuto", [:needs_blue])
 
 legacy_names("0.1.1", "hn")
@@ -84,7 +86,8 @@ end
 verdict: The verdict for one mutation from its test run's status. nil means the
 tests could not be started at all: `blind`, never `caught`, because a run
 that did not happen caught nothing. A run something killed from outside, as a
-machine short of memory does, is `blind` too: it stopped before it could say.
+machine short of memory does, is `blind` too: it stopped before it could say,
+and so is a copy that does not load, since none of its tests ran.
 
     verdict({text: "t"}, 1) #=> :caught
     verdict({text: "t"}, -1) #=> :blind
@@ -321,16 +324,50 @@ def run(spec)
   end
 end
 
+# waive B0083: integration debt, as `hn_test`: the end-to-end test reaches it and is not declared kind: :integration yet
+def laid_out(blue, file)
+  if ends_with?(file, ".b")
+    exec_capture(blue, "fmt", "--write", file) rescue nil
+  end
+end
+
+@doc """
+unloaded: why no test of a broken copy ran, or nil when they ran. blue refuses a file it cannot load before any test of it, and a run without tests caught nothing.
+
+    unloaded([[:stdout, "2 test(s): 1 passed, 1 failed"]]).nil? #=> true
+    unloaded([[:stderr, "a.b: unbound name"]]) #=> "no test ran: a.b: unbound name"
+"""
+def unloaded(cap)
+  said = "#{stdout_of(cap)}#{stderr_of(cap)}"
+  if not contains?(said, " test(s): ")
+    "no test ran: #{trim(said)}"
+  end
+end
+
 def one(spec, name, test_file, i, m)
   root = fresh(spec[:package], spec[:tmp], to_s(i))
   file = path_join(path_join(root, name), m[:file])
   applied = hn_apply(read_or(file, ""), m[:find], m[:replace])
-  status = if applied[:error].nil?
+  cap = if applied[:error].nil?
     write_file(file, applied[:text])
-    heni::status(hn_test(spec[:blue], root, name, test_file, seconds_of(spec)))
+    laid_out(spec[:blue], file)
+    hn_test(spec[:blue], root, name, test_file, seconds_of(spec))
   end
   rm_rf(root)
-  {name: m[:name], verdict: verdict(applied, status), detail: applied[:error]}
+  code = status(cap)
+  why = if code == 1
+    unloaded(cap)
+  end
+  {
+    name: m[:name],
+    verdict: verdict(
+      applied,
+      if why.nil?
+        code
+      end
+    ),
+    detail: applied[:error] or why
+  }
 end
 
 # ── the command ──────────────────────────────────────────────────────
@@ -715,6 +752,30 @@ def end_to_end()
     }
   )
   assert map((x) -> x[:verdict], killed[:results]) == [:blind]
+  laid_out = run(
+    {
+      package: pkg,
+      mutations: [
+        {
+          name: "a survivor that is laid out badly",
+          file: "hnprobe.b",
+          find: unlines(["  7"]),
+          replace: unlines(["  (  8  )"])
+        },
+        {
+          name: "a break that does not load",
+          file: "hnprobe.b",
+          find: "x * 2",
+          replace: "nobody_wrote_this(x)"
+        }
+      ],
+      blue: self_exe,
+      test: nil,
+      tmp:
+    }
+  )
+  assert map((x) -> x[:verdict], laid_out[:results]) == %i[survived blind]
+  assert contains?(laid_out[:results][1][:detail], "nobody_wrote_this")
   # Control: a package whose own tests fail stops the run before any mutation.
   write_program(
     path_join(pkg, "hnprobe.b"),
