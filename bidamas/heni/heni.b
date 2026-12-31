@@ -304,12 +304,19 @@ def run(spec)
   tmp = spec[:tmp]
   level = level_path(pkg)
   control_root = fresh(pkg, tmp, "control")
-  control = status(
-    hn_test(blue, control_root, level, test_file, seconds_of(spec))
-  )
+  first_run = hn_test(blue, control_root, level, test_file, seconds_of(spec))
+  control = status(first_run)
   rm_rf(control_root)
   if control != 0
-    {control:, results: [], caught: 0, survived: 0, refused: 0, blind: 0}
+    {
+      control:,
+      control_said: last_words(first_run),
+      results: [],
+      caught: 0,
+      survived: 0,
+      refused: 0,
+      blind: 0
+    }
   else
     results = map(
       (p) -> one(spec, level, test_file, p[0], p[1]),
@@ -346,6 +353,21 @@ def unloaded(cap)
   end
 end
 
+@doc """
+last_words: the end of what a test run said, at most 30 lines, so a control that failed says which test and why; nothing when the run never started.
+
+    last_words([[:stdout, "FAIL x"], [:stderr, ""]]) #=> "FAIL x"
+    last_words(nil) #=> ""
+"""
+def last_words(cap)
+  if cap.nil?
+    ""
+  else
+    said = moji::lines(trim("#{stdout_of(cap)}#{stderr_of(cap)}"))
+    join(drop(blue::max(0, length(said) - 30), said), line_break)
+  end
+end
+
 def one(spec, name, test_file, i, m)
   root = fresh(spec[:package], spec[:tmp], to_s(i))
   file = path_join(path_join(root, name), m[:file])
@@ -378,7 +400,8 @@ def report_text(r)
   if r[:control] != 0
     unlines(
       [
-        "control FAILED: the unmutated tests exit #{to_s(r[:control])}; no mutation was run"
+        "control FAILED: the unmutated tests exit #{to_s(r[:control])}; no mutation was run",
+        r[:control_said] or ""
       ]
     )
   else
@@ -781,11 +804,17 @@ def end_to_end()
   # Control: a package whose own tests fail stops the run before any mutation.
   write_program(
     path_join(pkg, "hnprobe.b"),
-    unlines(["test \"broken\"", "  assert 1 == 2", "end"])
+    replace(
+      read_file(path_join(pkg, "hnprobe.b")),
+      "assert hp_double(3) == 6",
+      "assert hp_double(3) == 7"
+    )
   )
   bad = run({package: pkg, mutations: muts, blue: self_exe, test: nil, tmp:})
   assert bad[:control] != 0
   assert is_empty(bad[:results]) == true
+  assert contains?(report_text(bad), "FAIL double")
+  assert contains?(report_text(bad), "hp_double(3) == 7")
   rm_rf(tmp)
   true
 end
@@ -972,4 +1001,35 @@ end
 test "a spec's seconds bound each test run, and an unset one is the settings default"
   assert seconds_of({seconds: 7}) == 7
   assert seconds_of({}) == settei::defaults_of(settings)[:seconds]
+end
+
+test "last_words"
+  assert last_words([[:stdout, "FAIL x"], [:stderr, ""]]) == "FAIL x"
+end
+
+test "unloaded"
+  assert unloaded([[:stdout, "2 test(s): 1 passed, 1 failed"]]).nil? == true
+end
+
+test "level_path"
+  assert level_path("/no/such/kazu") == "kazu"
+end
+
+test "bluefile_at_or_above"
+  assert bluefile_at_or_above("/no/such/place").nil?
+end
+
+test "tree_root"
+  assert tree_root("/no/such/place") == "/no/such/place"
+end
+
+test "stranded_text"
+  assert stranded_text(
+    "kazu",
+    [{name: "a", detail: "find occurs 0 times, not once"}]
+  ) == unlines(["refused  kazu: a  (find occurs 0 times, not once)"])
+end
+
+test "killed?"
+  assert killed?(-1) == true
 end
