@@ -189,7 +189,15 @@ def copy(src, dest)
     fn(f)
       target = path_join(dest, strip_prefix(f, base))
       mkdir_p(path_dirname(target))
-      write_file(target, read_file(f))
+      begin
+        write_file(target, read_file(f))
+      rescue e
+        if contains?(to_s(e), "valid UTF-8")
+          exec_capture("/bin/cp", f, target)
+        else
+          raise(e)
+        end
+      end
     end,
     walk_dir(src)
   )
@@ -1032,4 +1040,17 @@ end
 
 test "killed?"
   assert killed?(-1) == true
+end
+
+test "copy carries a file blue cannot read as text", {
+  kind: :integration,
+  allow: [:process]
+}
+  dir = path_join(temp_dir("heni-copy"), "a-binary-case")
+  mkdir_p(dir)
+  exec_capture("/bin/cp", "/bin/ls", "#{dir}/a-binary")
+  made = copy(dir, "#{dir}-copy")
+  assert path_exists("#{made}/a-binary")
+  exec_capture("/bin/rm", "-rf", dir, "#{dir}-copy")
+  assert made == "#{dir}-copy"
 end
